@@ -1,0 +1,474 @@
+#ifdef _WIN32
+#define POPEN _popen
+#define PCLOSE _pclose
+#else
+#define POPEN popen
+#define PCLOSE pclose
+#endif
+
+// =====================================================
+// MINIMAL JSON PARSER (avoids shell-escaping --jq on Windows)
+// =====================================================
+
+struct JsonValue {
+    enum Type { J_NULL, J_BOOL, J_NUMBER, J_STRING, J_ARRAY, J_OBJECT };
+    Type type = J_NULL;
+    bool boolVal = false;
+    long long numVal = 0;
+    string strVal;
+    vector<JsonValue> arrVal;
+    unordered_map<string, JsonValue> objVal;
+
+    const JsonValue& get(const string& key) const {
+        static const JsonValue nullVal;
+        if (type != J_OBJECT) return nullVal;
+        auto it = objVal.find(key);
+        return (it != objVal.end()) ? it->second : nullVal;
+    }
+
+    string asString(const string& fallback = "") const {
+        return (type == J_STRING) ? strVal : fallback;
+    }
+
+    long long asNumber(long long fallback = 0) const {
+        return (type == J_NUMBER) ? numVal : fallback;
+    }
+
+    bool asBool(bool fallback = false) const {
+        return (type == J_BOOL) ? boolVal : fallback;
+    }
+};
+
+class JsonParser {
+private:
+    const string& src;
+    size_t pos = 0;
+
+    void skipWs() {
+        while (pos < src.size() && isspace((unsigned char)src[pos])) {
+            pos++;
+        }
+    }
+
+    string parseString() {
+        pos++; // skip opening '"'
+        string out;
+        while (pos < src.size()) {
+            char c = src[pos++];
+            if (c == '"') return out;
+            if (c == '\\' && pos < src.size()) {
+                char esc = src[pos++];
+                switch (esc) {
+                    case '"': out += '"'; break;
+                    case '\\': out += '\\'; break;
+                    case '/': out += '/'; break;
+                    case 'b': out += '\b'; break;
+                    case 'f': out += '\f'; break;
+                    case 'n': out += '\n'; break;
+                    case 'r': out += '\r'; break;
+                    case 't': out += '\t'; break;
+                    case 'u':
+                        if (pos + 4 <= src.size()) pos += 4;
+                        break;
+                    default: out += esc; break;
+                }
+            } else {
+                out += c;
+            }
+        }
+        return out;
+    }
+
+    JsonValue parseNumber() {
+        size_t start = pos;
+        if (src[pos] == '-') pos++;
+        while (pos < src.size() && (isdigit((unsigned char)src[pos]) || src[pos] == '.' ||
+               src[pos] == 'e' || src[pos] == 'E' || src[pos] == '+' || src[pos] == '-')) {
+            pos++;
+        }
+        JsonValue v;
+        v.type = JsonValue::J_NUMBER;
+        v.numVal = stoll(src.substr(start, pos - start));
+        return v;
+    }
+
+    JsonValue parseArray() {
+        pos++; // skip '['
+        JsonValue v;
+        v.type = JsonValue::J_ARRAY;
+        skipWs();
+        if (pos < src.size() && src[pos] == ']') {
+            pos++;
+            return v;
+        }
+        while (pos < src.size()) {
+            v.arrVal.push_back(parseValue());
+            skipWs();
+            if (pos < src.size() && src[pos] == ',') {
+                pos++;
+            } else {
+                if (pos < src.size() && src[pos] == ']') pos++;
+                break;
+            }
+        }
+        return v;
+    }
+
+    JsonValue parseObject() {
+        pos++; // skip '{'
+        JsonValue v;
+        v.type = JsonValue::J_OBJECT;
+        skipWs();
+        if (pos < src.size() && src[pos] == '}') {
+            pos++;
+            return v;
+        }
+        while (pos < src.size()) {
+            skipWs();
+            if (pos >= src.size() || src[pos] != '"') break;
+            string key = parseString();
+            skipWs();
+            if (pos < src.size() && src[pos] == ':') pos++;
+            v.objVal[key] = parseValue();
+            skipWs();
+            if (pos < src.size() && src[pos] == ',') {
+                pos++;
+            } else {
+                if (pos < src.size() && src[pos] == '}') pos++;
+                break;
+            }
+        }
+        return v;
+    }
+
+public:
+    JsonParser(const string& input) : src(input) {}
+
+    JsonValue parseValue() {
+        skipWs();
+        if (pos >= src.size()) return JsonValue{};
+
+        char c = src[pos];
+        if (c == '"') {
+            JsonValue v;
+            v.type = JsonValue::J_STRING;
+            v.strVal = parseString();
+            return v;
+        }
+        if (c == '{') return parseObject();
+        if (c == '[') return parseArray();
+        if (c == 't' && src.compare(pos, 4, "true") == 0) {
+            pos += 4;
+            JsonValue v;
+            v.type = JsonValue::J_BOOL;
+            v.boolVal = true;
+            return v;
+        }
+        if (c == 'f' && src.compare(pos, 5, "false") == 0) {
+            pos += 5;
+            JsonValue v;
+            v.type = JsonValue::J_BOOL;
+            v.boolVal = false;
+            return v;
+        }
+        if (c == 'n' && src.compare(pos, 4, "null") == 0) {
+            pos += 4;
+            return JsonValue{};
+        }
+        if (c == '-' || isdigit((unsigned char)c)) {
+            return parseNumber();
+        }
+        pos++;
+        return JsonValue{};
+    }
+};
+
+// =====================================================
+// GITHUB CLI CLIENT
+// =====================================================
+
+class GitHubClient {
+private:
+    static string trim(const string& s) {
+        size_t start = s.find_first_not_of(" \t\r\n");
+        if (start == string::npos) return "";
+        size_t end = s.find_last_not_of(" \t\r\n");
+        return s.substr(start, end - start + 1);
+    }
+
+    static string toLower(string s) {
+        transform(s.begin(), s.end(), s.begin(),
+                  [](unsigned char c) { return tolower(c); });
+        return s;
+    }
+
+    static string runCommand(const string& cmd, int& exitCode) {
+        string result;
+        char buffer[4096];
+
+        FILE* pipe = POPEN((cmd + " 2>&1").c_str(), "r");
+        if (!pipe) {
+            exitCode = -1;
+            return "Failed to execute command.";
+        }
+
+        while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+            result += buffer;
+        }
+
+        exitCode = PCLOSE(pipe);
+        return result;
+    }
+
+    static int mapLabelsToPriority(const vector<string>& labels) {
+        int best = 1;
+        for (const string& raw : labels) {
+            string label = toLower(raw);
+            if (label == "p0" || label == "critical" || label == "urgent") {
+                best = max(best, 5);
+            } else if (label == "p1" || label == "high" || label == "priority:high") {
+                best = max(best, 4);
+            } else if (label == "p2" || label == "medium" || label == "priority:medium") {
+                best = max(best, 3);
+            } else if (label == "p3" || label == "low" || label == "priority:low") {
+                best = max(best, 2);
+            }
+        }
+        return best;
+    }
+
+    static vector<string> extractBodyDependencies(const string& body, const string& selfId) {
+        vector<string> deps;
+        regex depRegex("(?:depends\\s+on|blocked\\s+by|requires)\\s+#(\\d+)",
+                       regex_constants::icase);
+        auto begin = sregex_iterator(body.begin(), body.end(), depRegex);
+        auto end = sregex_iterator();
+
+        for (auto it = begin; it != end; ++it) {
+            string depId = "#" + (*it)[1].str();
+            if (depId != selfId &&
+                find(deps.begin(), deps.end(), depId) == deps.end()) {
+                deps.push_back(depId);
+            }
+        }
+        return deps;
+    }
+
+public:
+    static bool checkAuth() {
+        int code = 0;
+        runCommand("gh --version", code);
+        if (code != 0) {
+            cout << "Error: GitHub CLI ('gh') is not installed or not in PATH.\n";
+            cout << "Install it from: https://cli.github.com/\n";
+            return false;
+        }
+
+        runCommand("gh auth status", code);
+        if (code != 0) {
+            cout << "Error: You are not logged in to GitHub CLI.\n";
+            cout << "Run 'gh auth login' in your terminal first.\n";
+            return false;
+        }
+
+        return true;
+    }
+
+    static string selectRepository() {
+        int code = 0;
+        string out = runCommand(
+            "gh repo list --limit 20 --json nameWithOwner",
+            code
+        );
+
+        vector<string> repos;
+        if (code == 0) {
+            JsonValue root = JsonParser(out).parseValue();
+            if (root.type == JsonValue::J_ARRAY) {
+                for (const auto& item : root.arrVal) {
+                    string name = trim(item.get("nameWithOwner").asString());
+                    if (!name.empty()) {
+                        repos.push_back(name);
+                    }
+                }
+            }
+        }
+
+        cout << "\n--- Select GitHub Repository ---\n";
+        if (!repos.empty()) {
+            for (size_t i = 0; i < repos.size(); i++) {
+                cout << "  " << (i + 1) << ". " << repos[i] << "\n";
+            }
+            cout << "  0. Enter owner/repo manually\n";
+            cout << "Choose a number (or 0): ";
+
+            string choiceStr;
+            getline(cin, choiceStr);
+            choiceStr = trim(choiceStr);
+
+            if (!choiceStr.empty() && all_of(choiceStr.begin(), choiceStr.end(), ::isdigit)) {
+                int choice = stoi(choiceStr);
+                if (choice >= 1 && choice <= (int)repos.size()) {
+                    return repos[choice - 1];
+                }
+            }
+        } else {
+            cout << "Could not list repositories automatically.\n";
+        }
+
+        cout << "Enter repository (owner/name): ";
+        string manualRepo;
+        getline(cin, manualRepo);
+        return trim(manualRepo);
+    }
+
+    static bool fetchPullRequests(const string& repo, vector<PullRequest>& prs, string& errorMsg) {
+        string cmd =
+            "gh pr list --repo \"" + repo + "\" --state open --limit 100 "
+            "--json number,title,isDraft,reviewDecision,labels,files,body,headRefName,baseRefName";
+
+        int code = 0;
+        string out = runCommand(cmd, code);
+        if (code != 0) {
+            errorMsg = "Failed to fetch PRs for '" + repo + "':\n" + out;
+            return false;
+        }
+
+        JsonValue root = JsonParser(out).parseValue();
+        if (root.type != JsonValue::J_ARRAY) {
+            errorMsg = "Unexpected response from GitHub CLI:\n" + out;
+            return false;
+        }
+
+        struct RawPR {
+            PullRequest pr;
+            string headBranch;
+            string baseBranch;
+            string body;
+        };
+
+        vector<RawPR> rawList;
+        for (const auto& item : root.arrVal) {
+            RawPR raw;
+            raw.pr.id = "#" + to_string(item.get("number").asNumber());
+            raw.pr.title = item.get("title").asString();
+
+            bool isDraft = item.get("isDraft").asBool(false);
+            string review = item.get("reviewDecision").asString();
+            if (isDraft) {
+                raw.pr.status = "draft";
+            } else if (review == "CHANGES_REQUESTED") {
+                raw.pr.status = "blocked";
+            } else {
+                raw.pr.status = "ready";
+            }
+
+            raw.headBranch = item.get("headRefName").asString();
+            raw.baseBranch = item.get("baseRefName").asString();
+            raw.body = item.get("body").asString();
+
+            vector<string> labels;
+            const JsonValue& labelsArr = item.get("labels");
+            if (labelsArr.type == JsonValue::J_ARRAY) {
+                for (const auto& lbl : labelsArr.arrVal) {
+                    string name = lbl.get("name").asString();
+                    if (!name.empty()) labels.push_back(name);
+                }
+            }
+            raw.pr.priority = mapLabelsToPriority(labels);
+
+            const JsonValue& filesArr = item.get("files");
+            if (filesArr.type == JsonValue::J_ARRAY) {
+                for (const auto& f : filesArr.arrVal) {
+                    string path = f.get("path").asString();
+                    if (!path.empty()) raw.pr.files.push_back(path);
+                }
+            }
+            raw.pr.estimatedTime = max(5, (int)raw.pr.files.size() * 5);
+
+            rawList.push_back(raw);
+        }
+
+        unordered_map<string, string> branchToId;
+        for (const auto& item : rawList) {
+            if (!item.headBranch.empty()) {
+                branchToId[item.headBranch] = item.pr.id;
+            }
+        }
+
+        prs.clear();
+        for (auto& item : rawList) {
+            if (item.pr.status != "ready") {
+                continue;
+            }
+
+            auto it = branchToId.find(item.baseBranch);
+            if (it != branchToId.end() && it->second != item.pr.id) {
+                item.pr.dependencies.push_back(it->second);
+            }
+
+            vector<string> bodyDeps = extractBodyDependencies(item.body, item.pr.id);
+            for (const string& dep : bodyDeps) {
+                if (find(item.pr.dependencies.begin(), item.pr.dependencies.end(), dep) ==
+                    item.pr.dependencies.end()) {
+                    item.pr.dependencies.push_back(dep);
+                }
+            }
+
+            prs.push_back(item.pr);
+        }
+
+        return true;
+    }
+
+    static void executeMergesInOrder(
+        const string& repo,
+        const vector<PullRequest>& prs,
+        const vector<int>& order
+    ) {
+        cout << "\nDo you want to merge all " << order.size()
+             << " PRs into '" << repo << "' in this exact order? (y/n): ";
+        string confirm;
+        getline(cin, confirm);
+        if (toLower(trim(confirm)) != "y") {
+            cout << "Merge cancelled. No changes were pushed.\n";
+            return;
+        }
+
+        cout << "Select merge method [1: merge, 2: squash, 3: rebase] (default 1): ";
+        string methodChoice;
+        getline(cin, methodChoice);
+        methodChoice = trim(methodChoice);
+
+        string mergeFlag = "--merge";
+        if (methodChoice == "2") mergeFlag = "--squash";
+        else if (methodChoice == "3") mergeFlag = "--rebase";
+
+        cout << "\n===== EXECUTING MERGES =====\n";
+        for (size_t i = 0; i < order.size(); i++) {
+            const PullRequest& pr = prs[order[i]];
+            string prNumber = pr.id;
+            if (!prNumber.empty() && prNumber[0] == '#') {
+                prNumber = prNumber.substr(1);
+            }
+
+            cout << "[" << (i + 1) << "/" << order.size() << "] Merging PR "
+                 << pr.id << " (" << pr.title << ")...\n";
+
+            string cmd = "gh pr merge " + prNumber + " --repo \"" + repo + "\" " + mergeFlag;
+            int code = 0;
+            string out = runCommand(cmd, code);
+
+            if (code != 0) {
+                cout << "\nERROR: Failed to merge PR " << pr.id << ".\n";
+                cout << out << "\n";
+                cout << "Stopping automated merge to prevent out-of-order state.\n";
+                return;
+            }
+
+            cout << "  -> Merged " << pr.id << " successfully.\n";
+        }
+
+        cout << "\nAll scheduled PRs merged in order!\n";
+    }
+};

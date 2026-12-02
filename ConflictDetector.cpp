@@ -51,4 +51,24 @@ public:
         return conflictGraph[a].count(b) > 0;
 
     }
+
+    void displayConflicts(const vector<PullRequest>& prs) const {
+        cout << "\n#### POTENTIAL FILE CONFLICTS ####n";
+        bool found = false;
+
+        for (int i = 0; i < (int)conflictGraph.size(); i++) {
+            for (int j : conflictGraph[i]) {
+                if (i < j) {
+                    found = true;
+                    cout << "  [!] " << prs[i].id << " (" << prs[i].title << ")"
+                         << " <-> "
+                         << prs[j].id << " (" << prs[j].title << ")\n";
+                }
+            }
+        }
+
+        if (!found) {
+            cout << "  No overlapping files detected.\n";
+        }
+    }
 };
