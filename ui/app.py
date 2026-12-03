@@ -1,11 +1,3 @@
-"""
-MergePilot Desktop Application (Tkinter + C++ Engine)
-Connects to mergepilot.exe --json for GitHub & SQLite PR scheduling.
-
-Usage:
-    python ui/app.py
-"""
-
 import csv
 import json
 import os
@@ -42,7 +34,9 @@ class MergePilotApp(tk.Tk):
         self.minsize(980, 640)
         self.configure(bg=BG_CANVAS)
 
-        self.root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        self.root_dir = getattr(
+            sys, "_MEIPASS", os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        )
         self.exe_path = os.path.join(self.root_dir, "mergepilot.exe")
 
         self.current_data = None
