@@ -154,6 +154,51 @@ int runGitHubMode() {
     return 0;
 }
 
+int runPublicRepoAnalysisMode() {
+    if (!GitHubClient::checkAuth()) {
+        return 1;
+    }
+
+    cout << "\nEnter GitHub repository (owner/name, e.g. cli/cli): ";
+    string repo;
+    getline(cin, repo);
+    size_t start = repo.find_first_not_of(" \t\r\n");
+    size_t end = repo.find_last_not_of(" \t\r\n");
+    repo = (start == string::npos) ? "" : repo.substr(start, end - start + 1);
+
+    if (repo.empty() || repo.find('/') == string::npos) {
+        cout << "Error: Invalid repository format. Expected 'owner/name'.\n";
+        return 1;
+    }
+
+    cout << "\nFetching & analyzing open PRs in '" << repo << "' (read-only)...\n";
+
+    vector<PullRequest> prs;
+    string errorMsg;
+    if (!GitHubClient::fetchPullRequests(repo, prs, errorMsg)) {
+        cout << "\n" << errorMsg << "\n";
+        return 1;
+    }
+
+    if (prs.empty()) {
+        cout << "No ready pull requests found in '" << repo << "'.\n";
+        return 0;
+    }
+
+    DependencyGraph graph(prs.size());
+    ConflictDetector detector(prs.size());
+    vector<int> order;
+    long long elapsedMs = 0;
+
+    if (!buildAndSchedule(prs, graph, detector, order, elapsedMs)) {
+        cout << "\nError: Cannot generate merge order (circular dependency detected).\n";
+        return 1;
+    }
+
+    displayDemoReport(prs, order, detector, elapsedMs);
+    return 0;
+}
+
 int runDemoMode() {
     cout << "\nEnter SQLite DB path (default: mergepilot_demo.db): ";
     string dbPath;
@@ -194,14 +239,18 @@ int main() {
     cout << "==========================================\n";
     cout << "          MERGEPILOT - CLI TOOL\n";
     cout << "==========================================\n";
-    cout << "  1. Connect to GitHub Repo (Live PRs & Merge)\n";
-    cout << "  2. Demo Mode (SQLite Database - 500 PRs)\n";
-    cout << "Select mode [1/2]: ";
+    cout << "  1. Connect to Your GitHub Repo (Analyze & Merge)\n";
+    cout << "  2. Analyze Any GitHub Repo (Read-Only Demo: owner/name)\n";
+    cout << "  3. Offline Demo Mode (SQLite Database - 500 PRs)\n";
+    cout << "Select mode [1/2/3]: ";
 
     string mode;
     getline(cin, mode);
 
     if (mode == "2") {
+        return runPublicRepoAnalysisMode();
+    }
+    if (mode == "3") {
         return runDemoMode();
     }
     return runGitHubMode();
