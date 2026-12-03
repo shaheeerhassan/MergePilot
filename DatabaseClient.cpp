@@ -7,8 +7,8 @@ private:
             "import json, sqlite3, sys; "
             "conn = sqlite3.connect(sys.argv[1]); "
             "cur = conn.cursor(); "
-            "prs = {r[0]: {'id': r[0], 'title': r[1], 'priority': r[2], 'estimatedTime': r[3], 'status': r[4], 'files': [], 'dependencies': []} "
-            "for r in cur.execute('SELECT id, title, priority, estimated_time, status FROM prs')}; "
+            "prs = {r[0]: {'id': r[0], 'title': r[1], 'status': r[2], 'files': [], 'dependencies': []} "
+            "for r in cur.execute('SELECT id, title, status FROM prs')}; "
             "[prs[r[0]]['files'].append(r[1]) for r in cur.execute('SELECT pr_id, file_path FROM pr_files') if r[0] in prs]; "
             "[prs[r[0]]['dependencies'].append(r[1]) for r in cur.execute('SELECT pr_id, depends_on_id FROM pr_dependencies') if r[0] in prs]; "
             "print(json.dumps(list(prs.values())))";
@@ -58,8 +58,6 @@ public:
             PullRequest pr;
             pr.id = item.get("id").asString();
             pr.title = item.get("title").asString();
-            pr.priority = (int)item.get("priority").asNumber(1);
-            pr.estimatedTime = (int)item.get("estimatedTime").asNumber(5);
             pr.status = item.get("status").asString("ready");
 
             const JsonValue& filesArr = item.get("files");
@@ -74,7 +72,9 @@ public:
             if (depsArr.type == JsonValue::J_ARRAY) {
                 for (const auto& d : depsArr.arrVal) {
                     string dep = d.asString();
-                    if (!dep.empty()) pr.dependencies.push_back(dep);
+                    if (!dep.empty() && dep != pr.id) {
+                        pr.dependencies.push_back(dep);
+                    }
                 }
             }
 

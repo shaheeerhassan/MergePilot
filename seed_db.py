@@ -78,8 +78,6 @@ def seed_database(db_path: str, count: int, with_cycle: bool, seed: int) -> None
         CREATE TABLE prs (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
-            priority INTEGER NOT NULL,
-            estimated_time INTEGER NOT NULL,
             status TEXT NOT NULL
         )
     """)
@@ -112,23 +110,13 @@ def seed_database(db_path: str, count: int, with_cycle: bool, seed: int) -> None
         action = rng.choice(ACTIONS)
         title = f"{prefix}({module}): {action}"
 
-        # Hotfixes get higher priority on average
-        if prefix == "hotfix":
-            priority = rng.choice([4, 5, 5])
-        elif prefix == "fix":
-            priority = rng.choice([3, 4, 4, 5])
-        else:
-            priority = rng.choices([1, 2, 3, 4, 5], weights=[15, 25, 30, 20, 10])[0]
-
         num_files = rng.randint(1, 4)
-        # Prefer files in the same module, plus occasional shared core files
         module_files = [f for f in FILE_POOL if f"/{module}/" in f or "/core/" in f]
         chosen_files = rng.sample(module_files if len(module_files) >= num_files else FILE_POOL, num_files)
 
-        estimated_time = max(5, num_files * rng.randint(4, 12))
         status = "ready"
 
-        pr_rows.append((pr_id, title, priority, estimated_time, status))
+        pr_rows.append((pr_id, title, status))
         for f in chosen_files:
             file_rows.append((pr_id, f))
 
@@ -144,7 +132,7 @@ def seed_database(db_path: str, count: int, with_cycle: bool, seed: int) -> None
         dep_rows.append(("#1", "#2"))
         dep_rows.append(("#2", "#1"))
 
-    cur.executemany("INSERT INTO prs VALUES (?, ?, ?, ?, ?)", pr_rows)
+    cur.executemany("INSERT INTO prs VALUES (?, ?, ?)", pr_rows)
     cur.executemany("INSERT INTO pr_files VALUES (?, ?)", file_rows)
     cur.executemany("INSERT INTO pr_dependencies VALUES (?, ?)", dep_rows)
 
