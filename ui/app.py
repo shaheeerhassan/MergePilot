@@ -7,7 +7,6 @@ Usage:
 """
 
 import json
-import math
 import os
 import subprocess
 import sys
@@ -48,8 +47,6 @@ class MergePilotApp(tk.Tk):
         self.current_data = None
         self.conflict_lookup = {}
         self.pr_lookup = {}
-        self.selected_graph_id = None
-        self.graph_scale = 1.0
         self.is_busy = False
 
         self._configure_styles()
@@ -244,7 +241,6 @@ class MergePilotApp(tk.Tk):
         self.notebook.pack(fill="both", expand=True, padx=14, pady=(0, 10))
 
         self._build_schedule_tab()
-        self._build_graph_tab()
         self._build_conflicts_tab()
         self._build_blocked_tab()
 
@@ -357,89 +353,6 @@ class MergePilotApp(tk.Tk):
             state="disabled",
         )
         self.detail_text.pack(fill="both", expand=True)
-
-    def _build_graph_tab(self):
-        tab = tk.Frame(self.notebook, bg=BG_CANVAS)
-        self.notebook.add(tab, text="Dependency & Conflict Graph")
-
-        toolbar = tk.Frame(tab, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
-        toolbar.pack(fill="x", pady=(6, 4))
-
-        tk.Label(toolbar, text="View:", bg=BG_PANEL, fg=TEXT_MUTED, font=FONT_UI).pack(
-            side="left", padx=(10, 4), pady=6
-        )
-        self.graph_filter_var = tk.StringVar(value="deps_only")
-        for text, val in (
-            ("Dependency Chains", "deps_only"),
-            ("Selected PR Neighborhood", "neighborhood"),
-            ("Top 30 Scheduled", "top30"),
-        ):
-            tk.Radiobutton(
-                toolbar,
-                text=text,
-                variable=self.graph_filter_var,
-                value=val,
-                command=self._draw_graph,
-                bg=BG_PANEL,
-                fg=TEXT_PRIMARY,
-                selectcolor=BG_INPUT,
-                activebackground=BG_PANEL,
-                font=("Segoe UI", 9),
-            ).pack(side="left", padx=6)
-
-        self.show_conflicts_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(
-            toolbar,
-            text="Show Conflict Lines",
-            variable=self.show_conflicts_var,
-            command=self._draw_graph,
-            bg=BG_PANEL,
-            fg=ACCENT_AMBER,
-            selectcolor=BG_INPUT,
-            activebackground=BG_PANEL,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="left", padx=12)
-
-        ttk.Button(
-            toolbar, text="Zoom -", style="Secondary.TButton", command=lambda: self._zoom_graph(0.85)
-        ).pack(side="right", padx=(4, 10), pady=4)
-        ttk.Button(
-            toolbar, text="Reset", style="Secondary.TButton", command=lambda: self._zoom_graph(0)
-        ).pack(side="right", padx=4, pady=4)
-        ttk.Button(
-            toolbar, text="Zoom +", style="Secondary.TButton", command=lambda: self._zoom_graph(1.18)
-        ).pack(side="right", padx=4, pady=4)
-
-        canvas_wrap = tk.Frame(tab, bg=BG_PANEL, highlightbackground=BORDER, highlightthickness=1)
-        canvas_wrap.pack(fill="both", expand=True)
-
-        self.graph_canvas = tk.Canvas(canvas_wrap, bg=BG_CANVAS, highlightthickness=0)
-        xsb = ttk.Scrollbar(canvas_wrap, orient="horizontal", command=self.graph_canvas.xview)
-        ysb = ttk.Scrollbar(canvas_wrap, orient="vertical", command=self.graph_canvas.yview)
-        self.graph_canvas.configure(xscrollcommand=xsb.set, yscrollcommand=ysb.set)
-
-        self.graph_canvas.grid(row=0, column=0, sticky="nsew")
-        ysb.grid(row=0, column=1, sticky="ns")
-        xsb.grid(row=1, column=0, sticky="ew")
-        canvas_wrap.rowconfigure(0, weight=1)
-        canvas_wrap.columnconfigure(0, weight=1)
-
-        self.graph_canvas.bind("<ButtonPress-1>", lambda e: self.graph_canvas.scan_mark(e.x, e.y))
-        self.graph_canvas.bind("<B1-Motion>", lambda e: self.graph_canvas.scan_dragto(e.x, e.y, gain=1))
-
-        self.graph_info_label = tk.Label(
-            tab,
-            text="Click any node to inspect its dependencies & conflicts. Drag empty space to pan.",
-            bg=BG_PANEL,
-            fg=TEXT_MUTED,
-            font=FONT_MONO,
-            anchor="w",
-            padx=12,
-            pady=6,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-        )
-        self.graph_info_label.pack(fill="x", pady=(4, 0))
 
     def _build_conflicts_tab(self):
         tab = tk.Frame(self.notebook, bg=BG_CANVAS)
@@ -624,7 +537,6 @@ class MergePilotApp(tk.Tk):
         self._refresh_schedule_table()
         self._refresh_conflicts_table()
         self._refresh_blocked_table()
-        self._draw_graph()
 
     # =========================================================
     # VIEW RENDERERS
@@ -657,7 +569,6 @@ class MergePilotApp(tk.Tk):
         sel = self.schedule_tree.selection()
         if not sel:
             return
-        self.selected_graph_id = sel[0]
         pr = self.pr_lookup.get(sel[0])
         if not pr:
             return
@@ -708,160 +619,6 @@ class MergePilotApp(tk.Tk):
             return
         for b in self.current_data.get("blocked", []):
             self.blocked_tree.insert("", "end", values=(b["id"], b["reason"]))
-
-    def _zoom_graph(self, factor):
-        if factor == 0:
-            self.graph_scale = 1.0
-        else:
-            self.graph_scale = max(0.5, min(2.0, self.graph_scale * factor))
-        self._draw_graph()
-
-    def _select_graph_node(self, pr_id):
-        self.selected_graph_id = pr_id
-        pr = self.pr_lookup.get(pr_id)
-        if pr:
-            c_list = self.conflict_lookup.get(pr_id, [])
-            deps = ", ".join(pr.get("dependencies", [])) or "none"
-            self.graph_info_label.configure(
-                text=f"Selected {pr['id']} (#{pr['order']}): {pr['title'][:55]}  |  Deps: [{deps}]  |  Conflicts: {len(c_list)}",
-                fg=TEXT_PRIMARY,
-            )
-        self._draw_graph()
-
-    def _draw_graph(self):
-        canvas = self.graph_canvas
-        canvas.delete("all")
-        if not self.current_data:
-            return
-
-        all_prs = self.current_data.get("schedule", [])
-        if not all_prs:
-            canvas.create_text(240, 120, text="No ready PRs to visualize.", fill=TEXT_MUTED, font=FONT_UI)
-            return
-
-        mode = self.graph_filter_var.get()
-        if mode == "deps_only":
-            involved = set()
-            for pr in all_prs:
-                deps = [d for d in pr.get("dependencies", []) if d in self.pr_lookup]
-                if deps:
-                    involved.add(pr["id"])
-                    involved.update(deps)
-            schedule = [pr for pr in all_prs if pr["id"] in involved][:45]
-            if not schedule:
-                canvas.create_text(
-                    320, 140,
-                    text="No dependency chains found in this repo.\nSwitch to 'Top 30 Scheduled' or 'Selected PR Neighborhood'.",
-                    fill=TEXT_MUTED, font=FONT_UI, justify="center",
-                )
-                return
-        elif mode == "neighborhood":
-            focus_id = self.selected_graph_id or all_prs[0]["id"]
-            focus_pr = self.pr_lookup.get(focus_id, all_prs[0])
-            nbrs = {focus_pr["id"]}
-            nbrs.update(d for d in focus_pr.get("dependencies", []) if d in self.pr_lookup)
-            for pr in all_prs:
-                if focus_pr["id"] in pr.get("dependencies", []):
-                    nbrs.add(pr["id"])
-            nbrs.update(self.conflict_lookup.get(focus_pr["id"], [])[:10])
-            schedule = [pr for pr in all_prs if pr["id"] in nbrs][:35]
-        else:
-            schedule = all_prs[:30]
-
-        # Compute topological depth for clean left-to-right layering
-        visible_ids = {pr["id"] for pr in schedule}
-        depth = {}
-        for pr in schedule:
-            d = 0
-            for dep in pr.get("dependencies", []):
-                if dep in depth:
-                    d = max(d, depth[dep] + 1)
-            depth[pr["id"]] = d
-
-        layers = {}
-        for pr in schedule:
-            layers.setdefault(depth[pr["id"]], []).append(pr)
-
-        s = self.graph_scale
-        node_w, node_h = int(185 * s), int(54 * s)
-        x_gap, y_gap = int(250 * s), int(78 * s)
-        coords = {}
-
-        for col, layer_prs in sorted(layers.items()):
-            for row, pr in enumerate(layer_prs):
-                x = int(40 * s) + col * x_gap
-                y = int(40 * s) + row * y_gap
-                coords[pr["id"]] = (x, y)
-
-        # Draw conflict edges if enabled
-        if self.show_conflicts_var.get():
-            drawn_conflicts = set()
-            for c in self.current_data.get("conflicts", []):
-                a, b = c["a"], c["b"]
-                if a in coords and b in coords:
-                    pair = tuple(sorted((a, b)))
-                    if pair in drawn_conflicts:
-                        continue
-                    drawn_conflicts.add(pair)
-                    x1, y1 = coords[a]
-                    x2, y2 = coords[b]
-                    is_hi = self.selected_graph_id in (a, b)
-                    canvas.create_line(
-                        x1 + node_w / 2, y1 + node_h / 2,
-                        x2 + node_w / 2, y2 + node_h / 2,
-                        fill=ACCENT_AMBER,
-                        dash=(5, 4),
-                        width=2.2 if is_hi else 1.2,
-                    )
-
-        # Draw dependency edges (solid blue arrows)
-        for pr in schedule:
-            x2, y2 = coords[pr["id"]]
-            for dep in pr.get("dependencies", []):
-                if dep in coords:
-                    x1, y1 = coords[dep]
-                    is_hi = self.selected_graph_id in (pr["id"], dep)
-                    canvas.create_line(
-                        x1 + node_w, y1 + node_h / 2,
-                        x2, y2 + node_h / 2,
-                        fill="#79C0FF" if is_hi else ACCENT_BLUE,
-                        width=2.8 if is_hi else 1.8,
-                        arrow=tk.LAST,
-                        smooth=True,
-                    )
-
-        # Draw clickable PR nodes
-        title_font = ("Segoe UI", max(7, int(8 * s)))
-        id_font = ("Segoe UI", max(8, int(9 * s)), "bold")
-        for pr in schedule:
-            x, y = coords[pr["id"]]
-            pid = pr["id"]
-            is_sel = pid == self.selected_graph_id
-            has_conflict = pid in self.conflict_lookup
-            outline = "#FFFFFF" if is_sel else (ACCENT_AMBER if has_conflict else ACCENT_GREEN)
-            fill_bg = "#1F2937" if is_sel else BG_PANEL
-            tag = f"node_{pid}"
-
-            canvas.create_rectangle(
-                x, y, x + node_w, y + node_h,
-                fill=fill_bg, outline=outline, width=2.5 if is_sel else 1.8, tags=(tag,)
-            )
-            short_title = pr["title"][:22] + ("…" if len(pr["title"]) > 22 else "")
-            canvas.create_text(
-                x + 10 * s, y + 16 * s, anchor="w",
-                text=f"#{pr['order']}  {pid} ({len(pr['files'])}f)",
-                fill=TEXT_PRIMARY, font=id_font, tags=(tag,),
-            )
-            canvas.create_text(
-                x + 10 * s, y + 36 * s, anchor="w",
-                text=short_title,
-                fill=TEXT_MUTED, font=title_font, tags=(tag,),
-            )
-            canvas.tag_bind(tag, "<Button-1>", lambda _e, target_id=pid: self._select_graph_node(target_id))
-
-        max_x = max(x for x, _ in coords.values()) + node_w + 60
-        max_y = max(y for _, y in coords.values()) + node_h + 60
-        canvas.configure(scrollregion=(0, 0, max_x, max_y))
 
     # =========================================================
     # SEQUENTIAL MERGE EXECUTION (MODE 1)
