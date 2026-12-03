@@ -6,13 +6,14 @@ Usage:
     python ui/app.py
 """
 
+import csv
 import json
 import os
 import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 # Dark Developer Theme Palette
 BG_CANVAS = "#0D1117"
@@ -207,6 +208,11 @@ class MergePilotApp(tk.Tk):
         )
         self.target_entry.insert(0, "topoteretes/cognee")
         self.target_entry.bind("<Return>", lambda _e: self._run_analysis())
+
+        self.export_btn = ttk.Button(
+            controls, text="Export", style="Secondary.TButton", command=self._export_schedule
+        )
+        self.export_btn.pack(side="right", padx=(6, 0))
 
         self.analyze_btn = ttk.Button(
             controls, text="Analyze", style="Accent.TButton", command=self._run_analysis
@@ -670,6 +676,41 @@ class MergePilotApp(tk.Tk):
         self._set_busy(False, "All PRs merged")
         messagebox.showinfo("Success", f"All {count} scheduled PRs merged in order!")
         self._run_analysis()
+
+    def _export_schedule(self):
+        if not self.current_data or not self.current_data.get("schedule"):
+            messagebox.showinfo("Export", "Run an analysis first before exporting.")
+            return
+
+        path = filedialog.asksaveasfilename(
+            title="Export Merge Schedule",
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv"), ("JSON files", "*.json")],
+            initialfile="merge_schedule.csv",
+        )
+        if not path:
+            return
+
+        if path.lower().endswith(".json"):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self.current_data, f, indent=2)
+        else:
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["Order", "PR ID", "Title", "Files Count", "Dependencies", "Conflicts Count", "Files"])
+                for pr in self.current_data.get("schedule", []):
+                    c_count = len(self.conflict_lookup.get(pr["id"], []))
+                    writer.writerow([
+                        pr["order"],
+                        pr["id"],
+                        pr["title"],
+                        len(pr.get("files", [])),
+                        "; ".join(pr.get("dependencies", [])),
+                        c_count,
+                        "; ".join(pr.get("files", [])),
+                    ])
+
+        messagebox.showinfo("Export Complete", f"Saved merge schedule to:\n{path}")
 
 
 if __name__ == "__main__":
