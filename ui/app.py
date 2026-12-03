@@ -459,9 +459,10 @@ class MergePilotApp(tk.Tk):
             [self.exe_path, "--json", *args],
             cwd=self.root_dir,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
-        raw = proc.stdout.strip() or proc.stderr.strip()
+        raw = (proc.stdout or "").strip() or (proc.stderr or "").strip()
         try:
             return json.loads(raw)
         except json.JSONDecodeError:
@@ -649,10 +650,11 @@ class MergePilotApp(tk.Tk):
                 proc = subprocess.run(
                     ["gh", "pr", "merge", pr_num, "--repo", repo, f"--{method}"],
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                 )
                 if proc.returncode != 0:
-                    err = proc.stderr.strip() or proc.stdout.strip()
+                    err = (proc.stderr or "").strip() or (proc.stdout or "").strip()
                     self.after(0, lambda pid=pr["id"], e=err: self._on_merge_failed(pid, e))
                     return
             self.after(0, lambda: self._on_merge_success(len(schedule)))
