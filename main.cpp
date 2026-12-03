@@ -40,10 +40,6 @@ bool buildAndSchedule(
             auto it = idToIndex.find(depId);
             if (it != idToIndex.end()) {
                 graph.addDependency(it->second, i);
-            } else {
-                cout << "Warning: Dependency " << depId
-                     << " for PR " << prs[i].id
-                     << " is not in the ready PR list.\n";
             }
         }
     }
@@ -65,11 +61,6 @@ void displayDemoReport(
     ConflictDetector& detector,
     long long elapsedMs
 ) {
-    long long totalTime = 0;
-    for (int idx : order) {
-        totalTime += prs[idx].estimatedTime;
-    }
-
     long long conflictCount = 0;
     vector<pair<int, int>> sampleConflicts;
     for (int i = 0; i < (int)prs.size(); i++) {
@@ -86,7 +77,6 @@ void displayDemoReport(
     cout << "\n===== DEMO BENCHMARK SUMMARY =====\n";
     cout << "  PRs scheduled       : " << order.size() << " / " << prs.size() << "\n";
     cout << "  Conflict pairs found: " << conflictCount << "\n";
-    cout << "  Total est. time     : " << totalTime << " minutes\n";
     cout << "  Algorithm runtime   : " << elapsedMs << " ms\n";
 
     cout << "\n===== SAMPLE CONFLICTS (first " << sampleConflicts.size()
@@ -103,7 +93,7 @@ void displayDemoReport(
     for (int i = 0; i < previewLimit; i++) {
         const PullRequest& pr = prs[order[i]];
         cout << (i + 1) << ". " << pr.id << " - " << pr.title
-             << " [P" << pr.priority << ", " << pr.estimatedTime << "m]\n";
+             << " [" << pr.files.size() << " files]\n";
     }
 
     if ((int)order.size() > previewLimit) {
@@ -114,7 +104,7 @@ void displayDemoReport(
             for (int i = previewLimit; i < (int)order.size(); i++) {
                 const PullRequest& pr = prs[order[i]];
                 cout << (i + 1) << ". " << pr.id << " - " << pr.title
-                     << " [P" << pr.priority << ", " << pr.estimatedTime << "m]\n";
+                     << " [" << pr.files.size() << " files]\n";
             }
         }
     }
