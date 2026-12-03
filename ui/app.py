@@ -455,13 +455,16 @@ class MergePilotApp(tk.Tk):
     def _run_cli_json(self, args):
         if not os.path.exists(self.exe_path):
             return {"ok": False, "error": "mergepilot.exe not found. Compile src/main.cpp first."}
-        proc = subprocess.run(
-            [self.exe_path, "--json", *args],
-            cwd=self.root_dir,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        kwargs = {
+            "cwd": self.root_dir,
+            "capture_output": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+        proc = subprocess.run([self.exe_path, "--json", *args], **kwargs)
         raw = (proc.stdout or "").strip() or (proc.stderr or "").strip()
         try:
             return json.loads(raw)
@@ -647,11 +650,17 @@ class MergePilotApp(tk.Tk):
             for idx, pr in enumerate(schedule, start=1):
                 pr_num = pr["id"].lstrip("#")
                 self.after(0, lambda i=idx, pid=pr["id"]: self._set_busy(True, f"Merging {i}/{len(schedule)} ({pid})..."))
+                merge_kwargs = {
+                    "capture_output": True,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                }
+                if sys.platform == "win32":
+                    merge_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
                 proc = subprocess.run(
                     ["gh", "pr", "merge", pr_num, "--repo", repo, f"--{method}"],
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
+                    **merge_kwargs,
                 )
                 if proc.returncode != 0:
                     err = (proc.stderr or "").strip() or (proc.stdout or "").strip()
