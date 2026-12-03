@@ -144,6 +144,11 @@ private:
 public:
     JsonParser(const string& input) : src(input) {}
 
+    bool hasMore() {
+        skipWs();
+        return pos < src.size();
+    }
+
     JsonValue parseValue() {
         skipWs();
         if (pos >= src.size()) return JsonValue{};
@@ -324,20 +329,33 @@ public:
     }
 
     static bool fetchPullRequests(const string& repo, vector<PullRequest>& prs, string& errorMsg) {
+        size_t slashPos = repo.find('/');
+        if (slashPos == string::npos || slashPos == 0 || slashPos + 1 >= repo.size()) {
+            errorMsg = "Invalid repository format '" + repo + "'. Expected 'owner/name'.";
+            return false;
+        }
+        string owner = repo.substr(0, slashPos);
+        string name = repo.substr(slashPos + 1);
+
+        string query =
+            "query($owner: String!, $name: String!, $endCursor: String) { "
+            "repository(owner: $owner, name: $name) { "
+            "pullRequests(states: OPEN, first: 50, after: $endCursor) { "
+            "pageInfo { hasNextPage endCursor } "
+            "nodes { "
+            "number title isDraft reviewDecision headRefName baseRefName body "
+            "files(first: 100) { nodes { path } } "
+            "commits(first: 50) { nodes { commit { oid } } } "
+            "} } } }";
+
         string cmd =
-            "gh pr list --repo \"" + repo + "\" --state open --limit 100 "
-            "--json number,title,isDraft,reviewDecision,files,body,headRefName,baseRefName,commits";
+            "gh api graphql --paginate -F owner=\"" + owner + "\" -F name=\"" + name + "\" "
+            "-f query=\"" + query + "\"";
 
         int code = 0;
         string out = runCommand(cmd, code);
         if (code != 0) {
             errorMsg = "Failed to fetch PRs for '" + repo + "':\n" + out;
-            return false;
-        }
-
-        JsonValue root = JsonParser(out).parseValue();
-        if (root.type != JsonValue::J_ARRAY) {
-            errorMsg = "Unexpected response from GitHub CLI:\n" + out;
             return false;
         }
 
@@ -352,44 +370,64 @@ public:
         vector<RawPR> rawList;
         unordered_map<string, string> nonReadyStatus;
 
-        for (const auto& item : root.arrVal) {
-            RawPR raw;
-            raw.pr.id = "#" + to_string(item.get("number").asNumber());
-            raw.pr.title = item.get("title").asString();
+        JsonParser parser(out);
+        bool parsedAnyPage = false;
 
-            bool isDraft = item.get("isDraft").asBool(false);
-            string review = item.get("reviewDecision").asString();
-            if (isDraft) {
-                raw.pr.status = "draft";
-                nonReadyStatus[raw.pr.id] = "draft";
-            } else if (review == "CHANGES_REQUESTED") {
-                raw.pr.status = "blocked";
-                nonReadyStatus[raw.pr.id] = "blocked";
-            } else {
-                raw.pr.status = "ready";
-            }
+        while (parser.hasMore()) {
+            JsonValue page = parser.parseValue();
+            if (page.type != JsonValue::J_OBJECT) continue;
 
-            raw.headBranch = item.get("headRefName").asString();
-            raw.baseBranch = item.get("baseRefName").asString();
-            raw.body = item.get("body").asString();
+            const JsonValue& nodes = page.get("data")
+                                         .get("repository")
+                                         .get("pullRequests")
+                                         .get("nodes");
+            if (nodes.type != JsonValue::J_ARRAY) continue;
+            parsedAnyPage = true;
 
-            const JsonValue& filesArr = item.get("files");
-            if (filesArr.type == JsonValue::J_ARRAY) {
-                for (const auto& f : filesArr.arrVal) {
-                    string path = f.get("path").asString();
-                    if (!path.empty()) raw.pr.files.push_back(path);
+            for (const auto& item : nodes.arrVal) {
+                RawPR raw;
+                raw.pr.id = "#" + to_string(item.get("number").asNumber());
+                raw.pr.title = item.get("title").asString();
+
+                bool isDraft = item.get("isDraft").asBool(false);
+                string review = item.get("reviewDecision").asString();
+                if (isDraft) {
+                    raw.pr.status = "draft";
+                    nonReadyStatus[raw.pr.id] = "draft";
+                } else if (review == "CHANGES_REQUESTED") {
+                    raw.pr.status = "blocked";
+                    nonReadyStatus[raw.pr.id] = "blocked";
+                } else {
+                    raw.pr.status = "ready";
                 }
-            }
 
-            const JsonValue& commitsArr = item.get("commits");
-            if (commitsArr.type == JsonValue::J_ARRAY) {
-                for (const auto& c : commitsArr.arrVal) {
-                    string oid = c.get("oid").asString();
-                    if (!oid.empty()) raw.commitOids.insert(oid);
+                raw.headBranch = item.get("headRefName").asString();
+                raw.baseBranch = item.get("baseRefName").asString();
+                raw.body = item.get("body").asString();
+
+                const JsonValue& filesArr = item.get("files").get("nodes");
+                if (filesArr.type == JsonValue::J_ARRAY) {
+                    for (const auto& f : filesArr.arrVal) {
+                        string path = f.get("path").asString();
+                        if (!path.empty()) raw.pr.files.push_back(path);
+                    }
                 }
-            }
 
-            rawList.push_back(raw);
+                const JsonValue& commitsArr = item.get("commits").get("nodes");
+                if (commitsArr.type == JsonValue::J_ARRAY) {
+                    for (const auto& c : commitsArr.arrVal) {
+                        string oid = c.get("commit").get("oid").asString();
+                        if (!oid.empty()) raw.commitOids.insert(oid);
+                    }
+                }
+
+                rawList.push_back(raw);
+            }
+        }
+
+        if (!parsedAnyPage) {
+            errorMsg = "Unexpected response from GitHub CLI:\n" + out;
+            return false;
         }
 
         // Map branch name -> PR ID (handles stacked PRs)
@@ -423,18 +461,32 @@ public:
             }
         }
 
+        // Propagate blocking transitively: if a PR depends on a non-ready PR, block it too
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const auto& item : rawList) {
+                if (nonReadyStatus.count(item.pr.id)) continue;
+                for (const string& dep : item.pr.dependencies) {
+                    if (nonReadyStatus.count(dep)) {
+                        nonReadyStatus[item.pr.id] = "blocked by " + dep + " (" + nonReadyStatus[dep] + ")";
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         prs.clear();
         for (const auto& item : rawList) {
             if (item.pr.status != "ready") {
                 continue;
             }
-            for (const string& dep : item.pr.dependencies) {
-                auto blockedIt = nonReadyStatus.find(dep);
-                if (blockedIt != nonReadyStatus.end()) {
-                    cout << "Warning: Ready PR " << item.pr.id
-                         << " depends on non-ready PR " << dep
-                         << " (status: " << blockedIt->second << ").\n";
-                }
+            auto blockedIt = nonReadyStatus.find(item.pr.id);
+            if (blockedIt != nonReadyStatus.end()) {
+                cout << "Blocked: Ready PR " << item.pr.id
+                     << " excluded (" << blockedIt->second << ").\n";
+                continue;
             }
             prs.push_back(item.pr);
         }
