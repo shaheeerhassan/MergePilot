@@ -148,7 +148,7 @@ def seed_database(db_path: str, count: int, with_cycle: bool, seed: int) -> None
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Seed SQLite demo DB for MergePilot.")
-    parser.add_argument("--db", default="mergepilot_demo.db", help="Output SQLite file path.")
+    parser.add_argument("--db", default="data/mergepilot_demo.db", help="Output SQLite file path.")
     parser.add_argument("--count", type=int, default=500, help="Number of PRs to generate.")
     parser.add_argument("--with-cycle", action="store_true", help="Inject a circular dependency.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility.")

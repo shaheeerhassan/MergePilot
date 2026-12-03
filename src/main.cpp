@@ -13,13 +13,13 @@
 
 using namespace std;
 
-#include "PullRequest.cpp"
-#include "ComparePR.cpp"
-#include "DependencyGraph.cpp"
-#include "ConflictDetector.cpp"
-#include "MergeScheduler.cpp"
-#include "GitHubClient.cpp"
-#include "DatabaseClient.cpp"
+#include "models/PullRequest.cpp"
+#include "models/ComparePR.cpp"
+#include "core/DependencyGraph.cpp"
+#include "core/ConflictDetector.cpp"
+#include "core/MergeScheduler.cpp"
+#include "clients/GitHubClient.cpp"
+#include "clients/DatabaseClient.cpp"
 
 bool buildAndSchedule(
     vector<PullRequest>& prs,
@@ -200,11 +200,11 @@ int runPublicRepoAnalysisMode() {
 }
 
 int runDemoMode() {
-    cout << "\nEnter SQLite DB path (default: mergepilot_demo.db): ";
+    cout << "\nEnter SQLite DB path (default: data/mergepilot_demo.db): ";
     string dbPath;
     getline(cin, dbPath);
     if (dbPath.empty()) {
-        dbPath = "mergepilot_demo.db";
+        dbPath = "data/mergepilot_demo.db";
     }
 
     cout << "Loading PRs from '" << dbPath << "'...\n";

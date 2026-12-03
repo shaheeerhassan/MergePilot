@@ -35,7 +35,7 @@ public:
     static bool loadPullRequests(const string& dbPath, vector<PullRequest>& prs, string& errorMsg) {
         ifstream checkFile(dbPath);
         if (!checkFile.good()) {
-            errorMsg = "Database file '" + dbPath + "' not found. Run 'python seed_db.py' first.";
+            errorMsg = "Database file '" + dbPath + "' not found. Run 'python scripts/seed_db.py' first.";
             return false;
         }
         checkFile.close();
