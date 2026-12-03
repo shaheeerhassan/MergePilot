@@ -3,6 +3,10 @@
 *.out
 *.o
 *.obj
+*.spec
+
+build/
+dist/
 
 # Python cache
 __pycache__/
