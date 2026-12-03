@@ -47,9 +47,13 @@ public:
     }
 
     bool hasConflict(int a, int b) {
+        if (a < 0 || b < 0 ||
+            a >= (int)conflictGraph.size() ||
+            b >= (int)conflictGraph.size()) {
+            return false;
+        }
 
         return conflictGraph[a].count(b) > 0;
-
     }
 
     void displayConflicts(const vector<PullRequest>& prs) const {

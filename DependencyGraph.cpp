@@ -10,6 +10,19 @@ public:
     }
 
     void addDependency(int prerequisite, int dependent) {
+        if (prerequisite < 0 || dependent < 0 ||
+            prerequisite >= (int)adj.size() ||
+            dependent >= (int)adj.size()) {
+            return;
+        }
+
+        // Prevent duplicate edges (avoids inflating indegree)
+        for (int neighbor : adj[prerequisite]) {
+            if (neighbor == dependent) {
+                return;
+            }
+        }
+
         adj[prerequisite].push_back(dependent);
         indegree[dependent]++;
     }
