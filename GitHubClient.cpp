@@ -220,21 +220,11 @@ private:
         return result;
     }
 
-    static int mapLabelsToPriority(const vector<string>& labels) {
-        int best = 1;
-        for (const string& raw : labels) {
-            string label = toLower(raw);
-            if (label == "p0" || label == "critical" || label == "urgent") {
-                best = max(best, 5);
-            } else if (label == "p1" || label == "high" || label == "priority:high") {
-                best = max(best, 4);
-            } else if (label == "p2" || label == "medium" || label == "priority:medium") {
-                best = max(best, 3);
-            } else if (label == "p3" || label == "low" || label == "priority:low") {
-                best = max(best, 2);
-            }
+    static void addUniqueDep(vector<string>& deps, const string& depId, const string& selfId) {
+        if (depId.empty() || depId == selfId) return;
+        if (find(deps.begin(), deps.end(), depId) == deps.end()) {
+            deps.push_back(depId);
         }
-        return best;
     }
 
     static vector<string> extractBodyDependencies(const string& body, const string& selfId) {
@@ -245,13 +235,24 @@ private:
         auto end = sregex_iterator();
 
         for (auto it = begin; it != end; ++it) {
-            string depId = "#" + (*it)[1].str();
-            if (depId != selfId &&
-                find(deps.begin(), deps.end(), depId) == deps.end()) {
-                deps.push_back(depId);
-            }
+            addUniqueDep(deps, "#" + (*it)[1].str(), selfId);
         }
         return deps;
+    }
+
+    static bool isStrictCommitSubset(
+        const unordered_set<string>& sub,
+        const unordered_set<string>& sup
+    ) {
+        if (sub.empty() || sub.size() >= sup.size()) {
+            return false;
+        }
+        for (const string& oid : sub) {
+            if (sup.count(oid) == 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
 public:
@@ -325,7 +326,7 @@ public:
     static bool fetchPullRequests(const string& repo, vector<PullRequest>& prs, string& errorMsg) {
         string cmd =
             "gh pr list --repo \"" + repo + "\" --state open --limit 100 "
-            "--json number,title,isDraft,reviewDecision,labels,files,body,headRefName,baseRefName";
+            "--json number,title,isDraft,reviewDecision,files,body,headRefName,baseRefName,commits";
 
         int code = 0;
         string out = runCommand(cmd, code);
@@ -345,9 +346,12 @@ public:
             string headBranch;
             string baseBranch;
             string body;
+            unordered_set<string> commitOids;
         };
 
         vector<RawPR> rawList;
+        unordered_map<string, string> nonReadyStatus;
+
         for (const auto& item : root.arrVal) {
             RawPR raw;
             raw.pr.id = "#" + to_string(item.get("number").asNumber());
@@ -357,8 +361,10 @@ public:
             string review = item.get("reviewDecision").asString();
             if (isDraft) {
                 raw.pr.status = "draft";
+                nonReadyStatus[raw.pr.id] = "draft";
             } else if (review == "CHANGES_REQUESTED") {
                 raw.pr.status = "blocked";
+                nonReadyStatus[raw.pr.id] = "blocked";
             } else {
                 raw.pr.status = "ready";
             }
@@ -367,16 +373,6 @@ public:
             raw.baseBranch = item.get("baseRefName").asString();
             raw.body = item.get("body").asString();
 
-            vector<string> labels;
-            const JsonValue& labelsArr = item.get("labels");
-            if (labelsArr.type == JsonValue::J_ARRAY) {
-                for (const auto& lbl : labelsArr.arrVal) {
-                    string name = lbl.get("name").asString();
-                    if (!name.empty()) labels.push_back(name);
-                }
-            }
-            raw.pr.priority = mapLabelsToPriority(labels);
-
             const JsonValue& filesArr = item.get("files");
             if (filesArr.type == JsonValue::J_ARRAY) {
                 for (const auto& f : filesArr.arrVal) {
@@ -384,37 +380,62 @@ public:
                     if (!path.empty()) raw.pr.files.push_back(path);
                 }
             }
-            raw.pr.estimatedTime = max(5, (int)raw.pr.files.size() * 5);
+
+            const JsonValue& commitsArr = item.get("commits");
+            if (commitsArr.type == JsonValue::J_ARRAY) {
+                for (const auto& c : commitsArr.arrVal) {
+                    string oid = c.get("oid").asString();
+                    if (!oid.empty()) raw.commitOids.insert(oid);
+                }
+            }
 
             rawList.push_back(raw);
         }
 
+        // Map branch name -> PR ID (handles stacked PRs)
         unordered_map<string, string> branchToId;
         for (const auto& item : rawList) {
-            if (!item.headBranch.empty()) {
+            if (!item.headBranch.empty() && item.headBranch != item.baseBranch) {
                 branchToId[item.headBranch] = item.pr.id;
             }
         }
 
-        prs.clear();
-        for (auto& item : rawList) {
-            if (item.pr.status != "ready") {
-                continue;
+        // Detect dependencies across all open PRs before filtering non-ready ones
+        for (size_t i = 0; i < rawList.size(); i++) {
+            // 1. Stacked base branch
+            auto it = branchToId.find(rawList[i].baseBranch);
+            if (it != branchToId.end()) {
+                addUniqueDep(rawList[i].pr.dependencies, it->second, rawList[i].pr.id);
             }
 
-            auto it = branchToId.find(item.baseBranch);
-            if (it != branchToId.end() && it->second != item.pr.id) {
-                item.pr.dependencies.push_back(it->second);
-            }
-
-            vector<string> bodyDeps = extractBodyDependencies(item.body, item.pr.id);
-            for (const string& dep : bodyDeps) {
-                if (find(item.pr.dependencies.begin(), item.pr.dependencies.end(), dep) ==
-                    item.pr.dependencies.end()) {
-                    item.pr.dependencies.push_back(dep);
+            // 2. Shared commit history (if PR j's commits are a strict subset of PR i's commits)
+            for (size_t j = 0; j < rawList.size(); j++) {
+                if (i == j) continue;
+                if (isStrictCommitSubset(rawList[j].commitOids, rawList[i].commitOids)) {
+                    addUniqueDep(rawList[i].pr.dependencies, rawList[j].pr.id, rawList[i].pr.id);
                 }
             }
 
+            // 3. Explicit "Depends on #N" in PR body
+            vector<string> bodyDeps = extractBodyDependencies(rawList[i].body, rawList[i].pr.id);
+            for (const string& dep : bodyDeps) {
+                addUniqueDep(rawList[i].pr.dependencies, dep, rawList[i].pr.id);
+            }
+        }
+
+        prs.clear();
+        for (const auto& item : rawList) {
+            if (item.pr.status != "ready") {
+                continue;
+            }
+            for (const string& dep : item.pr.dependencies) {
+                auto blockedIt = nonReadyStatus.find(dep);
+                if (blockedIt != nonReadyStatus.end()) {
+                    cout << "Warning: Ready PR " << item.pr.id
+                         << " depends on non-ready PR " << dep
+                         << " (status: " << blockedIt->second << ").\n";
+                }
+            }
             prs.push_back(item.pr);
         }
 
