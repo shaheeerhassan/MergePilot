@@ -2,6 +2,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <iomanip>
 #include <iostream>
 #include <queue>
 #include <regex>
@@ -235,7 +236,200 @@ int runDemoMode() {
     return 0;
 }
 
-int main() {
+string jsonEscape(const string& s) {
+    string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    ostringstream hexBuf;
+                    hexBuf << "\\u" << hex << setw(4) << setfill('0') << (int)c;
+                    out += hexBuf.str();
+                } else {
+                    out += (char)c;
+                }
+        }
+    }
+    return out;
+}
+
+void printJsonStringArray(const vector<string>& items) {
+    cout << "[";
+    for (size_t i = 0; i < items.size(); i++) {
+        if (i > 0) cout << ",";
+        cout << "\"" << jsonEscape(items[i]) << "\"";
+    }
+    cout << "]";
+}
+
+void printJsonError(const string& msg) {
+    cout << "{\"ok\":false,\"error\":\"" << jsonEscape(msg) << "\"}\n";
+}
+
+void printJsonAnalysis(
+    const string& mode,
+    const string& target,
+    const vector<PullRequest>& prs,
+    const vector<int>& order,
+    ConflictDetector& detector,
+    const vector<pair<string, string>>& blocked,
+    long long elapsedMs
+) {
+    long long totalConflicts = 0;
+    vector<pair<int, int>> sampleConflicts;
+    const size_t MAX_JSON_CONFLICTS = 1000;
+
+    for (int i = 0; i < (int)prs.size(); i++) {
+        for (int j = i + 1; j < (int)prs.size(); j++) {
+            if (detector.hasConflict(i, j)) {
+                totalConflicts++;
+                if (sampleConflicts.size() < MAX_JSON_CONFLICTS) {
+                    sampleConflicts.push_back({i, j});
+                }
+            }
+        }
+    }
+
+    cout << "{";
+    cout << "\"ok\":true,";
+    cout << "\"mode\":\"" << jsonEscape(mode) << "\",";
+    cout << "\"target\":\"" << jsonEscape(target) << "\",";
+    cout << "\"runtimeMs\":" << elapsedMs << ",";
+    cout << "\"totalScheduled\":" << order.size() << ",";
+    cout << "\"totalBlocked\":" << blocked.size() << ",";
+    cout << "\"totalConflicts\":" << totalConflicts << ",";
+
+    cout << "\"schedule\":[";
+    for (size_t i = 0; i < order.size(); i++) {
+        const PullRequest& pr = prs[order[i]];
+        if (i > 0) cout << ",";
+        cout << "{";
+        cout << "\"order\":" << (i + 1) << ",";
+        cout << "\"id\":\"" << jsonEscape(pr.id) << "\",";
+        cout << "\"title\":\"" << jsonEscape(pr.title) << "\",";
+        cout << "\"files\":"; printJsonStringArray(pr.files); cout << ",";
+        cout << "\"dependencies\":"; printJsonStringArray(pr.dependencies);
+        cout << "}";
+    }
+    cout << "],";
+
+    cout << "\"blocked\":[";
+    for (size_t i = 0; i < blocked.size(); i++) {
+        if (i > 0) cout << ",";
+        cout << "{\"id\":\"" << jsonEscape(blocked[i].first)
+             << "\",\"reason\":\"" << jsonEscape(blocked[i].second) << "\"}";
+    }
+    cout << "],";
+
+    cout << "\"conflicts\":[";
+    for (size_t i = 0; i < sampleConflicts.size(); i++) {
+        if (i > 0) cout << ",";
+        cout << "{\"a\":\"" << jsonEscape(prs[sampleConflicts[i].first].id)
+             << "\",\"b\":\"" << jsonEscape(prs[sampleConflicts[i].second].id) << "\"}";
+    }
+    cout << "]";
+
+    cout << "}\n";
+}
+
+int runJsonMode(int argc, char* argv[]) {
+    bool listRepos = false;
+    bool demoMode = false;
+    string repo;
+    string dbPath = "data/mergepilot_demo.db";
+
+    for (int i = 1; i < argc; i++) {
+        string arg = argv[i];
+        if (arg == "--list-repos") {
+            listRepos = true;
+        } else if (arg == "--demo") {
+            demoMode = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                dbPath = argv[++i];
+            }
+        } else if (arg == "--repo" && i + 1 < argc) {
+            repo = argv[++i];
+        }
+    }
+
+    if (listRepos) {
+        vector<string> repos;
+        string err;
+        if (!GitHubClient::listUserRepositories(repos, err)) {
+            printJsonError(err.empty() ? "Failed to list GitHub repositories." : err);
+            return 1;
+        }
+        cout << "{\"ok\":true,\"repos\":";
+        printJsonStringArray(repos);
+        cout << "}\n";
+        return 0;
+    }
+
+    vector<PullRequest> prs;
+    vector<pair<string, string>> blocked;
+    string errorMsg;
+    string modeLabel;
+    string target;
+
+    if (demoMode) {
+        modeLabel = "demo";
+        target = dbPath;
+        if (!DatabaseClient::loadPullRequests(dbPath, prs, errorMsg)) {
+            printJsonError(errorMsg);
+            return 1;
+        }
+    } else if (!repo.empty()) {
+        modeLabel = "github";
+        target = repo;
+        if (!GitHubClient::fetchPullRequests(repo, prs, errorMsg, &blocked)) {
+            printJsonError(errorMsg);
+            return 1;
+        }
+    } else {
+        printJsonError("Missing mode flag. Use --repo <owner/name>, --demo [dbPath], or --list-repos.");
+        return 1;
+    }
+
+    if (prs.empty()) {
+        ConflictDetector emptyDetector(0);
+        printJsonAnalysis(modeLabel, target, prs, {}, emptyDetector, blocked, 0);
+        return 0;
+    }
+
+    DependencyGraph graph(prs.size());
+    ConflictDetector detector(prs.size());
+    vector<int> order;
+    long long elapsedMs = 0;
+
+    // Silence MergeScheduler's console cycle message so stdout remains valid JSON
+    streambuf* origCout = cout.rdbuf(nullptr);
+    bool ok = buildAndSchedule(prs, graph, detector, order, elapsedMs);
+    cout.rdbuf(origCout);
+
+    if (!ok) {
+        printJsonError("Circular dependencies detected. Cannot generate merge order.");
+        return 1;
+    }
+
+    printJsonAnalysis(modeLabel, target, prs, order, detector, blocked, elapsedMs);
+    return 0;
+}
+
+int main(int argc, char* argv[]) {
+    for (int i = 1; i < argc; i++) {
+        if (string(argv[i]) == "--json") {
+            return runJsonMode(argc, argv);
+        }
+    }
+
     cout << "==========================================\n";
     cout << "          MERGEPILOT - CLI TOOL\n";
     cout << "==========================================\n";

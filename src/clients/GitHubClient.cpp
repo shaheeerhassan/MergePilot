@@ -280,25 +280,35 @@ public:
         return true;
     }
 
-    static string selectRepository() {
+    static bool listUserRepositories(vector<string>& repos, string& errorMsg) {
         int code = 0;
         string out = runCommand(
             "gh repo list --limit 20 --json nameWithOwner",
             code
         );
 
-        vector<string> repos;
-        if (code == 0) {
-            JsonValue root = JsonParser(out).parseValue();
-            if (root.type == JsonValue::J_ARRAY) {
-                for (const auto& item : root.arrVal) {
-                    string name = trim(item.get("nameWithOwner").asString());
-                    if (!name.empty()) {
-                        repos.push_back(name);
-                    }
+        repos.clear();
+        if (code != 0) {
+            errorMsg = out;
+            return false;
+        }
+
+        JsonValue root = JsonParser(out).parseValue();
+        if (root.type == JsonValue::J_ARRAY) {
+            for (const auto& item : root.arrVal) {
+                string name = trim(item.get("nameWithOwner").asString());
+                if (!name.empty()) {
+                    repos.push_back(name);
                 }
             }
         }
+        return true;
+    }
+
+    static string selectRepository() {
+        vector<string> repos;
+        string err;
+        listUserRepositories(repos, err);
 
         cout << "\n--- Select GitHub Repository ---\n";
         if (!repos.empty()) {
@@ -328,7 +338,12 @@ public:
         return trim(manualRepo);
     }
 
-    static bool fetchPullRequests(const string& repo, vector<PullRequest>& prs, string& errorMsg) {
+    static bool fetchPullRequests(
+        const string& repo,
+        vector<PullRequest>& prs,
+        string& errorMsg,
+        vector<pair<string, string>>* blockedOut = nullptr
+    ) {
         size_t slashPos = repo.find('/');
         if (slashPos == string::npos || slashPos == 0 || slashPos + 1 >= repo.size()) {
             errorMsg = "Invalid repository format '" + repo + "'. Expected 'owner/name'.";
@@ -484,8 +499,12 @@ public:
             }
             auto blockedIt = nonReadyStatus.find(item.pr.id);
             if (blockedIt != nonReadyStatus.end()) {
-                cout << "Blocked: Ready PR " << item.pr.id
-                     << " excluded (" << blockedIt->second << ").\n";
+                if (blockedOut != nullptr) {
+                    blockedOut->push_back({item.pr.id, blockedIt->second});
+                } else {
+                    cout << "Blocked: Ready PR " << item.pr.id
+                         << " excluded (" << blockedIt->second << ").\n";
+                }
                 continue;
             }
             prs.push_back(item.pr);
