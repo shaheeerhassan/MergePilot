@@ -1,0 +1,18 @@
+[package]
+name = "mergepilot"
+version = "1.0.0"
+description = "MergePilot desktop app"
+authors = ["MergePilot"]
+edition = "2021"
+
+[lib]
+name = "mergepilot_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
