@@ -9,6 +9,10 @@ build/
 dist/
 node_modules/
 ui/frontend/src-tauri/target/
+presentation
+*.pptx
+*.pdf
+report
 
 # Python cache
 __pycache__/
